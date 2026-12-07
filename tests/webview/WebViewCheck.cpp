@@ -300,6 +300,11 @@ private:
         else if (now() - stepStart > step.timeoutSec)
         {
             std::cout << "FAIL  " << step.name << "  (page text: " << pageText.replace ("\n", " | ").substring (0, 300) << ")" << std::endl;
+            // The resource check has no page text to show; what was asked is the useful clue.
+            std::cout << "      paths asked:";
+            for (const auto& p : host->requestedPaths())
+                std::cout << " " << p;
+            std::cout << std::endl;
             ++failures;
             next();
         }
