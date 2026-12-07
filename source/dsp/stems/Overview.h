@@ -55,9 +55,9 @@ inline std::vector<float> overviewWeights (double sampleRate)
 inline std::vector<StemPresence> overview (const MaskCache& c)
 {
     const auto frames = static_cast<std::size_t> (std::max (0, c.frames));
-    if (frames == 0 || ! (c.sampleRate > 0.0) || c.masks.size() < frames * kStems * kMaskBins)
+    if (frames == 0 || c.masks.size() < frames * kStems * kMaskBins)
         return {};
-    const auto w = overviewWeights (c.sampleRate);
+    const auto w = overviewWeights (c.sampleRate);   // empty for a rate of 0 (or NaN)
     if (w.empty())
         return {};
 

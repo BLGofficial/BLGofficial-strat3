@@ -69,6 +69,16 @@ TEST_CASE ("stems overview: one value per frame and stem; silent frames are blan
     CHECK (cut[33][kStemOth] == kMaskFull);   // prints 33 and 34: one loud is enough
     CHECK (cut[34][kStemOth] == 0);
     CHECK (cut[39][kStemOth] == 0);
+
+    // A lane's scale comes from frames with sound: "other" holding all of a silent frame (as
+    // the separator makes it) does not dim the half it holds where the music plays.
+    auto half = cacheOf (4, [] (int f, int k) { return f < 2 && k % 2 == 0 ? kStemVoc : kStemOth; });
+    half.prints[2].levelDb = half.prints[3].levelDb = half.prints[4].levelDb = -128;   // frames 2, 3
+    const auto h = overview (half);
+    REQUIRE (h.size() == 4u);
+    CHECK (h[0][kStemOth] == kMaskFull);
+    CHECK (h[1][kStemOth] == kMaskFull);
+    CHECK (h[2][kStemOth] == 0);
 }
 
 TEST_CASE ("stems overview: a lane follows its stem in time", "[dsp][stems][overview]")
@@ -136,6 +146,20 @@ TEST_CASE ("stems overview: a lane is scaled to its loudest frame, at most 8 tim
     CHECK (std::abs (static_cast<int> (o[1][kStemVoc]) - 128) <= 1);
     CHECK (o[0][kStemBass] == kMaskFull);
     CHECK (std::abs (static_cast<int> (o[1][kStemBass]) - 128) <= 1);
+
+    // Rounded to the nearest step: drums 200 then 90 of 255 scale to 255 and 114.75 -> 115.
+    for (int f = 0; f < 2; ++f)
+        for (int k = 0; k < kMaskBins; ++k)
+        {
+            const int drm = f == 0 ? 200 : 90;
+            c.masks[maskIndex (f, kStemVoc, k)] = 0;
+            c.masks[maskIndex (f, kStemBass, k)] = 0;
+            c.masks[maskIndex (f, kStemDrm, k)] = static_cast<std::uint8_t> (drm);
+            c.masks[maskIndex (f, kStemOth, k)] = static_cast<std::uint8_t> (kMaskFull - drm);
+        }
+    const auto d = overview (c);
+    CHECK (d[0][kStemDrm] == kMaskFull);
+    CHECK (d[1][kStemDrm] == 115);
 }
 
 TEST_CASE ("stems overview: an empty cache gives an empty overview", "[dsp][stems][overview]")
@@ -144,4 +168,7 @@ TEST_CASE ("stems overview: an empty cache gives an empty overview", "[dsp][stem
     MaskCache noRate = cacheOf (3, [] (int, int) { return kStemOth; });
     noRate.sampleRate = 0.0;   // no rate: no frequency weighting is possible
     CHECK (overview (noRate).empty());
+    MaskCache shortMasks = cacheOf (3, [] (int, int) { return kStemOth; });
+    shortMasks.masks.pop_back();   // claims more frames than it holds: never read past the end
+    CHECK (overview (shortMasks).empty());
 }

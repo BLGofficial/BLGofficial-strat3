@@ -518,6 +518,7 @@ TEST_CASE ("editor: ANALYSE arms a pass and CANCEL drops it; the status follows"
 
     ed->analyseButton().onClick();
     CHECK (f.proc->stemsInfo().phase == processor::StemsPhase::Waiting);
+    CHECK (ed->analyseButton().getButtonText() == "CANCEL");   // at once, not at the next tick
     e.tick (1.0f / 30.0f);
     e.tick (1.0f / 30.0f);   // the delivery text refreshes every other frame
     CHECK (ed->analyseButton().getButtonText() == "CANCEL");
@@ -526,7 +527,6 @@ TEST_CASE ("editor: ANALYSE arms a pass and CANCEL drops it; the status follows"
 
     ed->analyseButton().onClick();
     CHECK (f.proc->stemsInfo().phase == processor::StemsPhase::Idle);
-    e.tick (1.0f / 30.0f);
     CHECK (ed->analyseButton().getButtonText() == "ANALYSE");
 }
 

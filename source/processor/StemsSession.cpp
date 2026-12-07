@@ -48,23 +48,16 @@ bool masksSumToFull (const dsp::MaskCache& c) noexcept
 
 void bump (StemsSession& s) noexcept { ++s.revision; }
 
-/** Hands `cache` (null for none) to the audio thread; the one it replaces waits in retired. */
-void publish (StemsSession& s, std::unique_ptr<dsp::MaskCache> cache)
+/** Hands `cache` (null for none) to the audio thread, and its overview to the editor, in one
+ *  step: overview() never pairs a cache with another's preview. The cache it replaces waits
+ *  in retired. */
+void publish (StemsSession& s, std::unique_ptr<dsp::MaskCache> cache, std::vector<dsp::StemPresence> overview)
 {
     if (s.current != nullptr)
         s.retired.push_back (std::move (s.current));
     s.current = std::move (cache);
-    s.overview.clear();   // the worker builds the new one (setOverview)
+    s.overview = std::move (overview);
     s.next.store (s.current.get(), std::memory_order_release);
-    bump (s);
-}
-
-/** Stores an overview built outside the lock, if `of` is still the cache in use. */
-void setOverview (StemsSession& s, const dsp::MaskCache* of, std::vector<dsp::StemPresence> o)
-{
-    if (of == nullptr || s.current.get() != of)
-        return;
-    s.overview = std::move (o);
     bump (s);
 }
 
@@ -270,20 +263,17 @@ void tick (StemsSession& s)
                 savedId = s.id;
                 saveTo = fileFor (s.dir, s.id);
                 toSave = cache.get();
-                publish (s, std::move (cache));
+                // Under the lock, like finish() above, so the preview arrives with its cache:
+                // about 85 ms for a full 11-minute pass, once per pass (the editor's poll waits).
+                auto o = dsp::overview (*cache);
+                publish (s, std::move (cache), std::move (o));
             }
         }
     }
     if (toSave != nullptr)
     {
         // Outside the lock. toSave stays alive even if a restore() drops it meanwhile: only
-        // this thread frees caches (freeRetired), and it is busy here. The preview first: it
-        // takes a fraction of the time the file does.
-        auto o = dsp::overview (*toSave);
-        {
-            const std::lock_guard g (s.lock);
-            setOverview (s, toSave, std::move (o));
-        }
+        // this thread frees caches (freeRetired), and it is busy here.
         const bool saved = writeCacheFile (*toSave, saveTo);
         const std::lock_guard g (s.lock);
         if (! saved && s.id == savedId)
@@ -314,10 +304,7 @@ void tick (StemsSession& s)
         if (s.id == loadId && ! s.loadPending)   // not replaced by another restore or a pass
         {
             if (loaded.has_value())
-            {
-                publish (s, std::make_unique<dsp::MaskCache> (std::move (*loaded)));
-                s.overview = std::move (o);   // revision bumped below
-            }
+                publish (s, std::make_unique<dsp::MaskCache> (std::move (*loaded)), std::move (o));
             else
                 s.missing = true;
             bump (s);
@@ -382,7 +369,7 @@ void restore (StemsSession& s, const std::string& id)
     if (wanted == s.id && (s.current != nullptr || s.loadPending || wanted.empty()))
         return;
     dropPass (s);
-    publish (s, nullptr);
+    publish (s, nullptr, {});
     s.id = wanted;
     s.loadPending = ! wanted.empty();
     s.missing = s.saveFailed = false;

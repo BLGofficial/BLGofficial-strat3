@@ -133,9 +133,9 @@ struct StemsOverview
     std::vector<dsp::StemPresence> frames {};
 };
 
-/** The mask preview of the cache in use: empty while there is none, and from when a new one
- *  is handed over until the worker has built its overview (a fraction of a second). The
- *  revision is info()'s: poll it, and copy the frames only when it changes. */
+/** The mask preview of the cache in use (empty while there is none), built on the worker and
+ *  handed over with the cache. The revision is info()'s: poll it, and copy the frames only
+ *  when it changes. */
 StemsOverview overview (const StemsSession& s);
 
 /** The id to save in the plugin state ("" for none). */
