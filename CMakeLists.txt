@@ -37,6 +37,21 @@ if(STRAT3_BUILD_PLUGIN)
         GIT_SHALLOW OFF)   # a shallow fetch needs a branch or tag name
 endif()
 
+# WebView2 SDK (headers + static loader) for the Windows WebView. JUCE's finder otherwise
+# expects a per-user NuGet install, which makes a fresh checkout fail to configure. Fetched
+# into the build tree, pinned by hash; the finder globs for a *Microsoft.Web.WebView2* dir.
+if(WIN32 AND STRAT3_BUILD_PLUGIN AND STRAT3_WITH_WEBUI AND NOT JUCE_WEBVIEW2_PACKAGE_LOCATION)
+    set(STRAT3_WEBVIEW2_VERSION 1.0.3485.44)   # the version JUCE 8.0.17 recommends
+    include(FetchContent)
+    FetchContent_Declare(webview2
+        URL https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/${STRAT3_WEBVIEW2_VERSION}
+        URL_HASH SHA256=BC09150B179246AC90189649B13BE8E6B11B3AC200E817E18DF106E1F3CF489E
+        DOWNLOAD_NAME webview2.zip
+        SOURCE_DIR ${CMAKE_BINARY_DIR}/_webview2/Microsoft.Web.WebView2.${STRAT3_WEBVIEW2_VERSION})
+    FetchContent_MakeAvailable(webview2)
+    set(JUCE_WEBVIEW2_PACKAGE_LOCATION ${CMAKE_BINARY_DIR}/_webview2)
+endif()
+
 # ---------------------------------------------------------------- warnings
 # Applied per source file, not per target: JUCE module .cpp files are compiled inside our
 # targets, and target-level -Wdouble-promotion etc. would bury our warnings under JUCE's.
