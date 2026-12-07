@@ -12,6 +12,9 @@
 //   - controls carry the Phase 4 accessibility labels
 //   - a headless render paints the theme (and is saved as a preview PNG)
 //   - the editor can tick and close while the audio thread runs
+//   - STEMS (22c): its row sits under IN TRIM with its latency and status; it opens into four
+//     stem sub-rows (gain, tilt), the mask preview and ANALYSE / CANCEL; the delivery bar
+//     carries the status; TRACK has nothing to analyse
 //   - the assistant column (21c): beside the stack from 1100 px wide; below that a drawer
 //     the header opens over the right of the stack, closed whenever the window narrows.
 //     These tests build without the WebView, so the column holds the native notice saying
@@ -19,6 +22,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <memory>
@@ -30,6 +34,8 @@
 
 #include "processor/Strat3Processor.h"
 #include "ui/Strat3Editor.h"
+#include "ui/model/StemsModel.h"
+#include "ui/native/StemsEditor.h"
 
 using namespace strat3;
 using processor::Strat3Processor;
@@ -154,16 +160,18 @@ TEST_CASE ("editor: rows follow the prepared order and rebuild after a reorder",
     auto& e = *f.editor;
     REQUIRE (e.rowCount() == engine::kRows);
     CHECK (e.row (0).kind == ui::RowKind::InTrim);
-    CHECK (e.row (1).layer == engine::kEq);
-    CHECK (e.row (8).kind == ui::RowKind::Ceiling);
+    CHECK (e.row (1).kind == ui::RowKind::Stems);
+    CHECK (e.row (2).layer == engine::kEq);
+    CHECK (e.row (9).kind == ui::RowKind::Ceiling);
 
     e.dropLayer (0, 5);   // drag EQ to the bottom slot
     CHECK (f.proc->layerOrder() == ui::orderToIds (ui::moveLayer (engine::kDefaultOrder, 0, 5)));
-    CHECK (e.row (1).layer == engine::kEq);   // not applied until the re-prepare ran
+    CHECK (e.row (2).layer == engine::kEq);   // not applied until the re-prepare ran
     f.proc->applyPendingConfig();
     e.tick (1.0f / 30.0f);
-    CHECK (e.row (1).layer == engine::kLow);
-    CHECK (e.row (6).layer == engine::kEq);
+    CHECK (e.row (1).kind == ui::RowKind::Stems);   // STEMS never moves
+    CHECK (e.row (2).layer == engine::kLow);
+    CHECK (e.row (7).layer == engine::kEq);
 }
 
 TEST_CASE ("editor: a depth drag writes the parameter inside one gesture", "[ui][editor]")
@@ -201,7 +209,16 @@ TEST_CASE ("editor: keyboard selects rows, steps depth, expands, toggles delta a
     CHECK (e.keyPressed (juce::KeyPress (juce::KeyPress::downKey)));
     CHECK (e.selectedRow() == 0);
     e.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
-    REQUIRE (e.selectedRow() == 1);   // EQ
+    REQUIRE (e.selectedRow() == 1);   // STEMS
+    e.keyPressed (juce::KeyPress (juce::KeyPress::leftKey));
+    CHECK (rawValue (*f.proc, "stems.depth") == Approx (99.0f));
+    e.keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+    CHECK (e.expandedRow() == 1);
+    e.keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+    CHECK (e.expandedRow() == -1);
+
+    e.keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+    REQUIRE (e.selectedRow() == 2);   // EQ
 
     e.keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
     CHECK (rawValue (*f.proc, "eq.depth") == Approx (101.0f));
@@ -209,7 +226,7 @@ TEST_CASE ("editor: keyboard selects rows, steps depth, expands, toggles delta a
     CHECK (rawValue (*f.proc, "eq.depth") == Approx (100.9f).margin (1e-3));
 
     e.keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
-    CHECK (e.expandedRow() == 1);
+    CHECK (e.expandedRow() == 2);
     e.keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
     CHECK (e.expandedRow() == -1);
 
@@ -220,6 +237,7 @@ TEST_CASE ("editor: keyboard selects rows, steps depth, expands, toggles delta a
     e.keyPressed (juce::KeyPress ('g'));
     CHECK (rawValue (*f.proc, "global.gainMatch") == 0.0f);
 
+    e.keyPressed (juce::KeyPress (juce::KeyPress::upKey));
     e.keyPressed (juce::KeyPress (juce::KeyPress::upKey));
     e.keyPressed (juce::KeyPress (juce::KeyPress::rightKey));   // IN TRIM: 0.5 dB steps
     CHECK (rawValue (*f.proc, "global.inTrim") == Approx (0.5f));
@@ -340,8 +358,10 @@ TEST_CASE ("editor: controls carry the Phase 4 accessibility labels", "[ui][edit
     setParam (*f.proc, "mb.on", 1.0f);
     setParam (*f.proc, "mb.depth", 72.0f);
     e.tick (1.0f / 30.0f);
-    CHECK (e.rowComponent (r).handle().getTitle() == juce::String (ui::accessibleLayerLabel (r - 1, engine::kMb, 72.0f, true)));
+    CHECK (e.rowComponent (r).handle().getTitle() == juce::String (ui::accessibleLayerLabel (e.row (r).slot, engine::kMb, 72.0f, true)));
+    CHECK (e.row (r).slot == r - engine::kRowFirstLayer);
     CHECK (e.rowComponent (0).handle().getTitle().startsWith ("Input trim"));
+    CHECK (e.rowComponent (1).handle().getTitle() == juce::String (ui::accessibleStemsRowLabel (100.0f, false)));
 }
 
 TEST_CASE ("editor: a headless render paints the theme", "[ui][editor][render]")
@@ -368,6 +388,227 @@ TEST_CASE ("editor: a headless render paints the theme", "[ui][editor][render]")
     juce::FileOutputStream os (out);
     REQUIRE (os.openedOk());
     CHECK (juce::PNGImageFormat().writeImageToStream (img, os));
+}
+
+// ------------------------------------------------------------------- STEMS (module 22c)
+
+namespace {
+
+/** A folder of its own for cache files, so tests never write to the user's STEMS folder. */
+struct TempDir
+{
+    juce::File dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                         .getChildFile ("strat3-editor-stems-" + juce::Uuid().toDashedString());
+    TempDir() { dir.createDirectory(); }
+    ~TempDir() { dir.deleteRecursively(); }
+};
+
+struct TestPlayHead final : juce::AudioPlayHead
+{
+    bool playing = false;
+    std::int64_t sample = 0;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        info.setIsPlaying (playing);
+        info.setTimeInSamples (sample);
+        return info;
+    }
+};
+
+/** The host plays l/r from timeline position 0, then stops; the STEMS worker runs every 8
+ *  blocks and once after the stop. */
+void hostPlays (Strat3Processor& p, TestPlayHead& head, std::vector<float> l, std::vector<float> r)
+{
+    juce::MidiBuffer midi;
+    const int n = static_cast<int> (l.size());
+    head.playing = true;
+    int blocks = 0;
+    for (int i = 0; i < n; i += kBlock)
+    {
+        head.sample = i;
+        float* ch[] { l.data() + i, r.data() + i };
+        juce::AudioBuffer<float> buf (ch, 2, std::min (kBlock, n - i));
+        p.processBlock (buf, midi);
+        if (++blocks % 8 == 0)
+            p.stemsTick();
+    }
+    head.playing = false;
+    std::vector<float> zl (kBlock, 0.0f), zr = zl;
+    float* ch[] { zl.data(), zr.data() };
+    juce::AudioBuffer<float> buf (ch, 2, kBlock);
+    p.processBlock (buf, midi);
+    p.stemsTick();
+}
+
+/** A 55 Hz sine (bass) under a quieter centred 440 Hz tone. */
+std::vector<float> program (int n)
+{
+    auto low = sine (n, 55.0, 0.3f);
+    const auto mid = sine (n, 440.0, 0.05f);
+    for (std::size_t i = 0; i < low.size(); ++i)
+        low[i] += mid[i];
+    return low;
+}
+
+} // namespace
+
+TEST_CASE ("editor: the STEMS row sits under IN TRIM with its latency and status", "[ui][editor][stems]")
+{
+    Fixture f;
+    auto& e = *f.editor;
+    REQUIRE (e.row (1).kind == ui::RowKind::Stems);
+    CHECK (e.row (1).impactRow == engine::kRowStems);
+    auto& row = e.rowComponent (1);
+    CHECK (row.expandable());
+    e.tick (1.0f / 30.0f);
+    const auto lat = ui::formatLatency (engine::rowLatencies (f.proc->getEngine())[engine::kRowStems], kFs);
+    CHECK (lat == "21.3ms");
+    CHECK (row.statsText() == juce::String ("LAT " + lat + "\nNOT ANALYSED"));
+    CHECK (e.deliveryText().contains ("STEMS NOT ANALYSED"));
+
+    // Its handle is the STEMS depth; ON and delta are the STEMS switches.
+    row.handle().step (-1, false);
+    CHECK (rawValue (*f.proc, "stems.depth") == Approx (99.0f));
+    setParam (*f.proc, "stems.on", 1.0f);
+    e.tick (1.0f / 30.0f);
+    CHECK (row.handle().getTitle() == juce::String (ui::accessibleStemsRowLabel (99.0f, true)));
+}
+
+TEST_CASE ("editor: the STEMS row opens into four stem sub-rows, the mask preview and ANALYSE", "[ui][editor][stems]")
+{
+    Fixture f;
+    auto& e = *f.editor;
+    CHECK (e.rowComponent (1).stemsEditor() == nullptr);
+    e.toggleExpanded (1);
+    REQUIRE (e.expandedRow() == 1);
+    auto* ed = e.rowComponent (1).stemsEditor();
+    REQUIRE (ed != nullptr);
+    CHECK (e.rowComponent (1).getHeight() == ui::kRowH + ui::kEditorH);
+    CHECK (ed->controlCount() == 2 * dsp::kStems);
+    for (int s = 0; s < dsp::kStems; ++s)
+    {
+        INFO ("stem " << s);
+        ed->gain (s).step (+1, false);   // 0.5 dB
+        ed->tilt (s).step (-1, true);    // Shift: 0.1 dB/oct
+        CHECK (rawValue (*f.proc, ui::stemParamId (s, "gain")) == Approx (0.5f));
+        CHECK (rawValue (*f.proc, ui::stemParamId (s, "tilt")) == Approx (-0.1f).margin (1e-4));
+        e.tick (1.0f / 30.0f);
+        CHECK (ed->gain (s).getTitle() == juce::String (ui::accessibleStemLabel (s, false, 0.5f)));
+        CHECK (ed->tilt (s).getTitle() == juce::String (ui::accessibleStemLabel (s, true, -0.1f)));
+    }
+    CHECK (ed->analyseButton().getButtonText() == "ANALYSE");
+    CHECK (ed->analyseButton().isEnabled());
+    CHECK (ed->statusText().contains ("ANALYSE"));
+    CHECK (ed->overviewFrames() == 0);
+
+    e.toggleExpanded (1);
+    CHECK (e.rowComponent (1).stemsEditor() == nullptr);
+}
+
+TEST_CASE ("editor: ANALYSE arms a pass and CANCEL drops it; the status follows", "[ui][editor][stems]")
+{
+    Fixture f;
+    const TempDir tmp;
+    f.proc->setStemsDirectory (tmp.dir);
+    auto& e = *f.editor;
+    e.toggleExpanded (1);
+    auto* ed = e.rowComponent (1).stemsEditor();
+    REQUIRE (ed != nullptr);
+
+    ed->analyseButton().onClick();
+    CHECK (f.proc->stemsInfo().phase == processor::StemsPhase::Waiting);
+    CHECK (ed->analyseButton().getButtonText() == "CANCEL");   // at once, not at the next tick
+    e.tick (1.0f / 30.0f);
+    e.tick (1.0f / 30.0f);   // the delivery text refreshes every other frame
+    CHECK (ed->analyseButton().getButtonText() == "CANCEL");
+    CHECK (e.rowComponent (1).statsText().endsWith ("PRESS PLAY"));
+    CHECK (e.deliveryText().contains ("STEMS WAITING FOR PLAY"));
+
+    ed->analyseButton().onClick();
+    CHECK (f.proc->stemsInfo().phase == processor::StemsPhase::Idle);
+    CHECK (ed->analyseButton().getButtonText() == "ANALYSE");
+}
+
+TEST_CASE ("editor: after a pass the mask preview shows the overview and the playhead", "[ui][editor][stems][render]")
+{
+    Fixture f;
+    const TempDir tmp;
+    f.proc->setStemsDirectory (tmp.dir);
+    TestPlayHead head;
+    f.proc->setPlayHead (&head);
+    auto& e = *f.editor;
+    e.setSize (1400, 900);
+    e.toggleExpanded (1);
+    auto* ed = e.rowComponent (1).stemsEditor();
+    REQUIRE (ed != nullptr);
+
+    REQUIRE (f.proc->startStemsAnalysis());
+    const auto x = program (2 * 48000);
+    hostPlays (*f.proc, head, x, x);
+    REQUIRE (f.proc->stemsInfo().phase == processor::StemsPhase::Ready);
+
+    head.sample = 48000;   // stopped one second in
+    juce::MidiBuffer midi;
+    std::vector<float> zl (kBlock, 0.0f), zr = zl;
+    float* ch[] { zl.data(), zr.data() };
+    juce::AudioBuffer<float> buf (ch, 2, kBlock);
+    f.proc->processBlock (buf, midi);
+    e.tick (1.0f / 30.0f);
+    e.tick (1.0f / 30.0f);
+
+    CHECK (ed->overviewFrames() == static_cast<int> (f.proc->stemsOverview().frames.size()));
+    CHECK (ed->overviewFrames() > 0);
+    CHECK (ed->playheadX() > 0.0f);
+    CHECK (e.rowComponent (1).statsText().endsWith ("CACHED"));
+    CHECK (e.deliveryText().contains ("STEMS CACHED 0:00-0:02"));
+    CHECK (ed->statusText().contains ("0:00-0:02"));
+
+    // The strip draws the overview: at a column, the lane of the stem with the most there is
+    // brighter than the lane of the stem with the least.
+    const auto img = e.createComponentSnapshot (e.getLocalBounds(), true, 1.0f);
+    const auto strip = ed->maskStripBounds();
+    const auto origin = e.getLocalPoint (ed, juce::Point<int> {});
+    const int col = strip.getWidth() / 3;
+    const auto columns = ui::overviewColumns (f.proc->stemsOverview().frames, strip.getWidth());
+    REQUIRE (columns.size() == static_cast<std::size_t> (strip.getWidth()));
+    const auto& c = columns[static_cast<std::size_t> (col)];
+    const auto hi = static_cast<int> (std::max_element (c.begin(), c.end()) - c.begin());
+    const auto lo = static_cast<int> (std::min_element (c.begin(), c.end()) - c.begin());
+    REQUIRE (c[static_cast<std::size_t> (hi)] - c[static_cast<std::size_t> (lo)] > 100);
+    const auto lane = [&] (int stem)
+    {
+        const int laneH = strip.getHeight() / dsp::kStems;
+        return pixel (img, origin.x + strip.getX() + col, origin.y + strip.getY() + stem * laneH + laneH / 2).getBrightness();
+    };
+    INFO ("stem " << hi << " " << lane (hi) << ", stem " << lo << " " << lane (lo));
+    CHECK (lane (hi) > lane (lo) + 0.2f);
+
+    const auto out = juce::File (STRAT3_CANDIDATE_DIR).getChildFile ("strat3-editor-stems.png");
+    out.deleteFile();
+    juce::FileOutputStream os (out);
+    REQUIRE (os.openedOk());
+    CHECK (juce::PNGImageFormat().writeImageToStream (img, os));
+    f.proc->setPlayHead (nullptr);
+}
+
+TEST_CASE ("editor: in TRACK the STEMS row has nothing to analyse", "[ui][editor][stems]")
+{
+    Fixture f;
+    setParam (*f.proc, "global.latencyMode", 0.0f);   // TRACK
+    f.proc->applyPendingConfig();
+    auto& e = *f.editor;
+    e.tick (1.0f / 30.0f);
+    e.tick (1.0f / 30.0f);
+    REQUIRE (f.proc->preparedMode() == engine::LatencyMode::Track);
+    CHECK (e.rowComponent (1).statsText() == "MIX/MASTER");
+    CHECK_FALSE (e.deliveryText().contains ("STEMS"));
+    e.toggleExpanded (1);
+    auto* ed = e.rowComponent (1).stemsEditor();
+    REQUIRE (ed != nullptr);
+    e.tick (1.0f / 30.0f);
+    CHECK_FALSE (ed->analyseButton().isEnabled());
+    CHECK (ed->statusText().contains ("MIX and MASTER"));
 }
 
 TEST_CASE ("editor: the assistant column holds the panel beside the stack", "[ui][editor][panel]")

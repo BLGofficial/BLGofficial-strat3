@@ -1173,7 +1173,7 @@ TEST_CASE ("processor: the impact map rows follow the layer order", "[processor]
     p->setLayerOrder ({ "stems", "low", "mb", "width", "sat", "limit", "eq" });
     p->prepareToPlay (kFs, 512);
     const int eqRow = engine::rowOf (p->getEngine(), engine::kEq);
-    REQUIRE (eqRow == 6);
+    REQUIRE (eqRow == engine::kRowFirstLayer + 5);   // last of the six layers
     auto l = noise (3 * 48000, 0.05f, 51), r = noise (3 * 48000, 0.05f, 52);
     runStereo (*p, l, r, 512, 3);
 

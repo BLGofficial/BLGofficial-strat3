@@ -96,6 +96,16 @@ TEST_CASE ("stack rows are contiguous and the expanded row pushes the rest down"
     CHECK (stackRows (stack, 9, 9)[8].h == kRowH);   // out of range: nothing expanded
 }
 
+TEST_CASE ("every row fits the smallest window collapsed, STEMS included", "[ui][model]")
+{
+    // Phase 4 lets the stack scroll, but at the minimum size nothing should need to: 10 rows
+    // (IN TRIM, STEMS, six layers, OUT TRIM, CEILING) in the 900 x 600 window's stack.
+    const auto l = computeLayout (kMinW, kMinH);
+    const auto rows = stackRows (l.stack, engine::kRows, -1);
+    CHECK (engine::kRows == 10);
+    CHECK (contentHeight (rows, l.stack) <= l.stack.h);
+}
+
 TEST_CASE ("row parts: label column, impact strip, stats column", "[ui][model]")
 {
     const Rect row { 0, 100, 1100, kRowH };
@@ -242,13 +252,15 @@ TEST_CASE ("rows follow the engine order with trims and ceiling fixed", "[ui][mo
     const auto rows = rowsFor (order);
     REQUIRE (rows.size() == static_cast<std::size_t> (engine::kRows));
     CHECK (rows.front().kind == RowKind::InTrim);
-    CHECK (rows[7].kind == RowKind::OutTrim);
+    CHECK (rows[1].kind == RowKind::Stems);   // STEMS heads the chain and never moves
+    CHECK (rows[1].slot == -1);
+    CHECK (rows[engine::kRowOutTrim].kind == RowKind::OutTrim);
     CHECK (rows.back().kind == RowKind::Ceiling);
     for (int r = 0; r < engine::kRows; ++r)
         CHECK (rows[static_cast<std::size_t> (r)].impactRow == r);
     for (int s = 0; s < engine::kDepthLayers; ++s)
     {
-        const auto& row = rows[static_cast<std::size_t> (1 + s)];
+        const auto& row = rows[static_cast<std::size_t> (engine::kRowFirstLayer + s)];
         CHECK (row.kind == RowKind::Layer);
         CHECK (row.layer == order[static_cast<std::size_t> (s)]);
         CHECK (row.slot == s);
@@ -286,16 +298,18 @@ TEST_CASE ("reorder moves a layer between slots and round-trips through the proc
     }
 }
 
-TEST_CASE ("drop slot: trims and ceiling are locked, drops land on the nearest layer slot", "[ui][model]")
+TEST_CASE ("drop slot: trims, STEMS and ceiling are locked, drops land on the nearest layer slot", "[ui][model]")
 {
     const Rect stack { 0, 44, 1100, 500 };
     const auto rows = stackRows (stack, engine::kRows, -1);
     REQUIRE (rows.size() == static_cast<std::size_t> (engine::kRows));
     CHECK (dropSlot (rows, rows[0].y + 5) == 0);                       // on IN TRIM: first slot
-    CHECK (dropSlot (rows, rows[1].y + 5) == 0);
-    CHECK (dropSlot (rows, rows[4].y + kRowH / 2) == 3);
-    CHECK (dropSlot (rows, rows[6].bottom() - 1) == 5);
-    CHECK (dropSlot (rows, rows[8].y + 5) == 5);                       // on CEILING: last slot
+    CHECK (dropSlot (rows, rows[1].y + 5) == 0);                       // on STEMS: first slot
+    CHECK (dropSlot (rows, rows[2].y + 5) == 0);
+    CHECK (dropSlot (rows, rows[5].y + kRowH / 2) == 3);
+    CHECK (dropSlot (rows, rows[7].bottom() - 1) == 5);
+    CHECK (dropSlot (rows, rows[8].y + 5) == 5);                       // on OUT TRIM: last slot
+    CHECK (dropSlot (rows, rows[9].y + 5) == 5);                       // on CEILING: last slot
     CHECK (dropSlot (rows, stack.y - 100) == 0);
     CHECK (dropSlot (rows, stack.bottom() + 1000) == 5);
 }

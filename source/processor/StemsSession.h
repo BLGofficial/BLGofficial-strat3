@@ -34,6 +34,7 @@
 
 #include "dsp/stems/Capture.h"
 #include "dsp/stems/MaskCache.h"
+#include "dsp/stems/Overview.h"
 #include "dsp/stems/Separator.h"
 
 namespace strat3::processor {
@@ -81,6 +82,7 @@ struct StemsSession
     bool running = false;                    // a pass is armed or capturing
     std::vector<float> drainL {}, drainR {};
     std::unique_ptr<dsp::MaskCache> current {};                 // what `next` points to
+    std::vector<dsp::StemPresence> overview {};                 // of `current`, once built
     std::vector<std::unique_ptr<dsp::MaskCache>> retired {};    // until the audio thread moves on
     std::string id {};                       // the cache the state names ("" none)
     bool loadPending = false, missing = false, saveFailed = false;
@@ -122,6 +124,19 @@ const dsp::MaskCache* cacheForAudio (StemsSession& s) noexcept;
 void tick (StemsSession& s);
 
 StemsInfo info (const StemsSession& s);
+
+struct StemsOverview
+{
+    std::uint32_t revision = 0;
+    double sampleRate = 0.0;
+    std::int64_t startSample = 0;
+    std::vector<dsp::StemPresence> frames {};
+};
+
+/** The mask preview of the cache in use (empty while there is none), built on the worker and
+ *  handed over with the cache. The revision is info()'s: poll it, and copy the frames only
+ *  when it changes. */
+StemsOverview overview (const StemsSession& s);
 
 /** The id to save in the plugin state ("" for none). */
 std::string cacheId (const StemsSession& s);

@@ -1,9 +1,10 @@
 // STEMS in the chain (module 22b): the layer at the head of the chain, after IN TRIM.
 //   IN TRIM -> STEMS -> the six depth layers -> OUT TRIM -> monitor -> CEILING
-// Until the STEMS row exists in the impact map (22c), STEMS shares the IN TRIM row: its
-// latency and its effect are counted there. Contracts tested here:
-//   - MIX and MASTER: STEMS adds its 1024 samples to the IN TRIM row whether it is on or off,
+// STEMS has its own impact-map row (22c), between IN TRIM and the first layer. Contracts
+// tested here:
+//   - MIX and MASTER: STEMS adds its 1024 samples to its own row whether it is on or off,
 //     so the host's delay compensation never moves; TRACK has no STEMS and no latency for it
+//   - the STEMS row's taps: its input is after IN TRIM, its output after STEMS
 //   - off, or without a cache, STEMS only delays
 //   - with a cache and the host playing, the stem gains apply; depth blends against the input
 //     delayed by the layer (no comb); TRACK leaves the audio alone
@@ -146,7 +147,7 @@ Measured bassDown (LatencyMode mode, EngineParams p, double seconds = 2.0)
 
 // ------------------------------------------------------------------- latency
 
-TEST_CASE ("engine stems: MIX and MASTER add 1024 samples to the IN TRIM row, on or off; TRACK adds none", "[engine][stems][latency]")
+TEST_CASE ("engine stems: MIX and MASTER add 1024 samples to the STEMS row, on or off; TRACK adds none", "[engine][stems][latency]")
 {
     for (auto mode : kModes)
     {
@@ -156,8 +157,10 @@ TEST_CASE ("engine stems: MIX and MASTER add 1024 samples to the IN TRIM row, on
         auto on = neutral(), off = neutral();
         off.stems.on = false;
         auto eOn = make (mode, on), eOff = make (mode, off);
-        CHECK (rowLatencies (*eOn)[kRowInTrim] == expected);
-        CHECK (rowLatencies (*eOff)[kRowInTrim] == expected);
+        CHECK (rowLatencies (*eOn)[kRowStems] == expected);
+        CHECK (rowLatencies (*eOff)[kRowStems] == expected);
+        CHECK (rowLatencies (*eOn)[kRowInTrim] == 0);
+        CHECK (rowOf (*eOn, kDefaultOrder[0]) == kRowFirstLayer);
         CHECK (latencySamples (*eOn) == latencySamples (*eOff));
         on.stems = { false, 0.0f, true };
         setParams (*eOn, on);
@@ -329,6 +332,59 @@ TEST_CASE ("engine stems: the capture takes the STEMS input, after IN TRIM, with
     play (*t, pl, pr, 0);
     CHECK (dsp::state (none) == dsp::CaptureState::Armed);
     CHECK (dsp::available (none) == 0);
+}
+
+// ------------------------------------------------------------------- impact taps
+
+namespace {
+
+/** RMS of one impact tap's mid signal over captured frames [from, to). */
+double tapRms (const std::vector<std::vector<float>>& frames, int tap, int from, int to)
+{
+    double e = 0.0;
+    for (int f = from; f < to; ++f)
+    {
+        const double m = frames[static_cast<size_t> (f)][static_cast<size_t> (2 * tap)];
+        e += m * m;
+    }
+    return std::sqrt (e / (to - from));
+}
+
+std::vector<std::vector<float>> drain (Engine& e)
+{
+    std::vector<std::vector<float>> out;
+    std::vector<float> frame (static_cast<size_t> (e.capture.stride));
+    while (strat3::analysis::popFrame (e.capture, frame.data()))
+        out.push_back (frame);
+    return out;
+}
+
+} // namespace
+
+TEST_CASE ("engine stems: the STEMS row's input is after IN TRIM, its output after STEMS", "[engine][stems][taps]")
+{
+    std::vector<float> l, r;
+    noise (l, r, samples (0.6));
+    const auto cache = wholeMixIs (dsp::kStemBass, l, r, 0);
+    auto p = neutral();
+    p.inTrimDb = -6.0f;
+    p.stemsSettings.gainDb[dsp::kStemBass] = -12.0f;
+    for (auto mode : kModes)
+    {
+        INFO ("mode " << static_cast<int> (mode));
+        auto e = make (mode, p);
+        setStemsCache (*e, &cache);
+        REQUIRE (e->capture.taps == kRows + 1);
+        auto pl = l, pr = r;
+        play (*e, pl, pr, 0);
+        const auto frames = drain (*e);
+        REQUIRE (frames.size() == l.size());
+        const int from = samples (0.2), to = samples (0.6);
+        const auto db = [&] (int a, int b) { return 20.0 * std::log10 (tapRms (frames, b, from, to) / tapRms (frames, a, from, to)); };
+        CHECK_THAT (db (kRowInTrim, kRowInTrim + 1), WithinAbs (-6.0, 0.1));   // IN TRIM's row: the trim only
+        CHECK_THAT (db (kRowStems, kRowStems + 1), WithinAbs (mode == LatencyMode::Track ? 0.0 : -12.0, 0.3));
+        CHECK_THAT (db (kRowFirstLayer, kRowFirstLayer + 1), WithinAbs (0.0, 0.3));   // EQ, neutral
+    }
 }
 
 // ------------------------------------------------------------------- blocks and allocation

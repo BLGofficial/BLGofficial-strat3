@@ -52,8 +52,8 @@ The target is your own: play reference tracks through the plugin and capture the
 
 ## STEMS
 
-STEMS needs an analysis of the song first: arm it (the panel's Analyse button, not built yet),
-play the song (or the part you want), stop.
+STEMS needs an analysis of the song first: double-click the STEMS row (under IN TRIM), press
+ANALYSE, play the song (or the part you want), stop.
 The pass follows the host's timeline: it starts when playback starts and ends when playback
 stops, jumps or loops. The separator needs no trained model: it splits by DSP (a percussive /
 harmonic split, a bass band, and the centre of the mid band), so its "vocals" are any
@@ -68,8 +68,17 @@ compression. The project keeps only its name. A project opened on a machine with
 analysed again. One pass holds up to about 11 minutes at 48 kHz. Files are not deleted
 automatically.
 
+The open STEMS row has a gain and a tilt per stem and a mask preview: four grey lanes over
+the analysed stretch, one per stem, brighter where that stem holds more of the spectrum
+(40 Hz to 16 kHz, each octave counted the same), blank where the audio was silent, with the
+host's playhead in orange. Each lane is scaled to its own loudest moment, at most 8 times, so
+compare brightness within a lane, not between lanes. The row and the delivery bar show the
+state: NOT ANALYSED, PRESS PLAY, ANALYSING 1:12, CACHED 0:00-3:42, STALE (the audio no longer
+matches), OTHER RATE (analysed at another sample rate), MISSING (the file is not on this
+computer).
+
 STEMS adds 1024 samples (21 ms at 48 kHz) of latency in MIX and MASTER, on or off, so the
-host's delay compensation never moves. TRACK has no STEMS.
+host's delay compensation never moves. TRACK has no STEMS: its row is greyed there.
 
 ## Advanced
 
@@ -168,9 +177,6 @@ drawer from the header's ASSISTANT button (or the gear, for the advanced panel).
 the plugin works as usual.
 
 Not done yet:
-- The STEMS panel: the STEMS row with its four stems, the Analyse button and its progress.
-  STEMS itself (the layer, the analysis pass, the saved analysis) is in and tested, but has
-  no controls in the editor yet; its parameters can be automated from the host.
 - Importing references from audio files.
 - CPU readout per layer.
 

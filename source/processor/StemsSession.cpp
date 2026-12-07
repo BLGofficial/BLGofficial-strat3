@@ -48,12 +48,15 @@ bool masksSumToFull (const dsp::MaskCache& c) noexcept
 
 void bump (StemsSession& s) noexcept { ++s.revision; }
 
-/** Hands `cache` (null for none) to the audio thread; the one it replaces waits in retired. */
-void publish (StemsSession& s, std::unique_ptr<dsp::MaskCache> cache)
+/** Hands `cache` (null for none) to the audio thread, and its overview to the editor, in one
+ *  step: overview() never pairs a cache with another's preview. The cache it replaces waits
+ *  in retired. */
+void publish (StemsSession& s, std::unique_ptr<dsp::MaskCache> cache, std::vector<dsp::StemPresence> overview)
 {
     if (s.current != nullptr)
         s.retired.push_back (std::move (s.current));
     s.current = std::move (cache);
+    s.overview = std::move (overview);
     s.next.store (s.current.get(), std::memory_order_release);
     bump (s);
 }
@@ -260,7 +263,10 @@ void tick (StemsSession& s)
                 savedId = s.id;
                 saveTo = fileFor (s.dir, s.id);
                 toSave = cache.get();
-                publish (s, std::move (cache));
+                // Under the lock, like finish() above, so the preview arrives with its cache:
+                // about 85 ms for a full 11-minute pass, once per pass (the editor's poll waits).
+                auto o = dsp::overview (*cache);
+                publish (s, std::move (cache), std::move (o));
             }
         }
     }
@@ -293,11 +299,12 @@ void tick (StemsSession& s)
     if (! loadId.empty())
     {
         auto loaded = readCacheFile (loadFrom);
+        auto o = loaded.has_value() ? dsp::overview (*loaded) : std::vector<dsp::StemPresence> {};
         const std::lock_guard g (s.lock);
         if (s.id == loadId && ! s.loadPending)   // not replaced by another restore or a pass
         {
             if (loaded.has_value())
-                publish (s, std::make_unique<dsp::MaskCache> (std::move (*loaded)));
+                publish (s, std::make_unique<dsp::MaskCache> (std::move (*loaded)), std::move (o));
             else
                 s.missing = true;
             bump (s);
@@ -334,6 +341,20 @@ StemsInfo info (const StemsSession& s)
     return i;
 }
 
+StemsOverview overview (const StemsSession& s)
+{
+    const std::lock_guard g (s.lock);
+    StemsOverview o;
+    o.revision = s.revision;
+    if (s.current != nullptr && ! s.overview.empty())
+    {
+        o.sampleRate = s.current->sampleRate;
+        o.startSample = s.current->startSample;
+        o.frames = s.overview;
+    }
+    return o;
+}
+
 std::string cacheId (const StemsSession& s)
 {
     const std::lock_guard g (s.lock);
@@ -348,7 +369,7 @@ void restore (StemsSession& s, const std::string& id)
     if (wanted == s.id && (s.current != nullptr || s.loadPending || wanted.empty()))
         return;
     dropPass (s);
-    publish (s, nullptr);
+    publish (s, nullptr, {});
     s.id = wanted;
     s.loadPending = ! wanted.empty();
     s.missing = s.saveFailed = false;

@@ -23,8 +23,8 @@ namespace strat3::ui {
 inline constexpr int kMinW = 900, kMinH = 600, kMaxW = 2560, kMaxH = 1600;   // Phase 4
 inline constexpr int kAssistCollapseW = 1100, kAssistW = 300;                // Phase 4 breakpoint
 inline constexpr int kHeaderH = 44, kDeliveryH = 64;
-// 9 rows * 52 = 468 fits the 492 px stack of the minimum window, so nothing scrolls collapsed.
-inline constexpr int kRowH = 52, kEditorH = 300, kLabelW = 220, kStatsW = 96;
+// 10 rows * 48 = 480 fits the 492 px stack of the minimum window, so nothing scrolls collapsed.
+inline constexpr int kRowH = 48, kEditorH = 300, kLabelW = 220, kStatsW = 96;
 inline constexpr int kDefaultW = 1280, kDefaultH = 800;
 inline constexpr float kDepthMax = 150.0f;
 inline constexpr float kDepthFine = 0.1f;   // Shift: drag speed and key step
@@ -50,7 +50,7 @@ struct Layout { int width = 0, height = 0; Rect header, stack, assist, delivery;
 struct RowParts { Rect label, strip, stats, editor; };
 struct BandSpan { double x0 = 0.0, x1 = 0.0; };
 struct ImpactCell { float intensity = 0.0f; bool boost = false; };   // boost: filled; cut: outlined
-enum class RowKind { InTrim, Layer, OutTrim, Ceiling };
+enum class RowKind { InTrim, Stems, Layer, OutTrim, Ceiling };
 struct RowInfo { RowKind kind = RowKind::Layer; engine::DepthLayer layer = engine::kDepthLayers; int slot = -1; int impactRow = 0; };
 
 // ------------------------------------------------------------------------------ geometry
@@ -296,15 +296,16 @@ inline const char* paramPrefix (engine::DepthLayer k)
     return k >= 0 && k < engine::kDepthLayers ? ids[k] : "";
 }
 
-/** Stack rows top to bottom: IN TRIM, the six layers in chain order, OUT TRIM, CEILING.
+/** Stack rows top to bottom: IN TRIM, STEMS, the six layers in chain order, OUT TRIM, CEILING.
  *  Row index == impact-map row (engine rows are chain positions). */
 inline std::vector<RowInfo> rowsFor (const engine::LayerOrder& order)
 {
     std::vector<RowInfo> rows;
     rows.reserve (engine::kRows);
-    rows.push_back ({ RowKind::InTrim, engine::kDepthLayers, -1, 0 });
+    rows.push_back ({ RowKind::InTrim, engine::kDepthLayers, -1, engine::kRowInTrim });
+    rows.push_back ({ RowKind::Stems, engine::kDepthLayers, -1, engine::kRowStems });
     for (int s = 0; s < engine::kDepthLayers; ++s)
-        rows.push_back ({ RowKind::Layer, order[static_cast<std::size_t> (s)], s, 1 + s });
+        rows.push_back ({ RowKind::Layer, order[static_cast<std::size_t> (s)], s, engine::kRowFirstLayer + s });
     rows.push_back ({ RowKind::OutTrim, engine::kDepthLayers, -1, engine::kRowOutTrim });
     rows.push_back ({ RowKind::Ceiling, engine::kDepthLayers, -1, engine::kRowCeiling });
     return rows;
@@ -324,7 +325,7 @@ inline engine::LayerOrder moveLayer (const engine::LayerOrder& order, int from, 
     return out;
 }
 
-/** IDs for Strat3Processor::setLayerOrder. STEMS is not built yet and stays at the head. */
+/** IDs for Strat3Processor::setLayerOrder. STEMS always heads the chain (not reorderable). */
 inline std::vector<std::string> orderToIds (const engine::LayerOrder& order)
 {
     std::vector<std::string> ids { "stems" };
@@ -333,13 +334,13 @@ inline std::vector<std::string> orderToIds (const engine::LayerOrder& order)
     return ids;
 }
 
-/** Slot a dragged layer lands on for a pointer at `y` (content coordinates). IN TRIM and
- *  above map to the first slot, OUT TRIM / CEILING and below to the last: they never move. */
+/** Slot a dragged layer lands on for a pointer at `y` (content coordinates). IN TRIM, STEMS
+ *  and above map to the first slot, OUT TRIM / CEILING and below to the last: they never move. */
 inline int dropSlot (const std::vector<Rect>& rows, int y)
 {
     for (std::size_t r = 0; r < rows.size(); ++r)
         if (y < rows[r].bottom())
-            return std::clamp (static_cast<int> (r) - 1, 0, engine::kDepthLayers - 1);
+            return std::clamp (static_cast<int> (r) - engine::kRowFirstLayer, 0, engine::kDepthLayers - 1);
     return engine::kDepthLayers - 1;
 }
 

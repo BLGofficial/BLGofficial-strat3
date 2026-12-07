@@ -149,7 +149,7 @@ void Strat3Editor::rebuildRows (const engine::LayerOrder& order)
             for (auto& r : rows)
                 rects.push_back ({ r->getX(), r->getY(), r->getWidth(), r->getHeight() });
             const int slot = dropSlot (rects, y);
-            stackContent->dropY = rows[static_cast<std::size_t> (1 + slot)]->getY();
+            stackContent->dropY = rows[static_cast<std::size_t> (engine::kRowFirstLayer + slot)]->getY();
             stackContent->repaint();
         };
         row->onReorderDrop = [this] (int from, int y)
@@ -218,6 +218,14 @@ void Strat3Editor::toggleExpanded (int r)
     if (expanded >= 0)
         rows[static_cast<std::size_t> (expanded)]->setExpanded (true);
     layoutRows();
+    if (expanded >= 0)
+        if (auto* ed = rows[static_cast<std::size_t> (expanded)]->stemsEditor())
+        {
+            // Refreshed at once after a press, so a second press acts on what the first did.
+            ed->onAnalyse = [this] { proc.startStemsAnalysis(); updateStems(); };
+            ed->onCancel = [this] { proc.cancelStemsAnalysis(); updateStems(); };
+            updateStems();   // a new editor shows the state before the next tick
+        }
 }
 
 void Strat3Editor::dropLayer (int fromSlot, int toSlot)
@@ -324,10 +332,38 @@ void Strat3Editor::updateMeters (float dt, bool text)
                   + " | CPU " + formatCpu (m.cpuLoad) + " | LATENCY " + formatLatency (proc.getLatencySamples(), proc.getEngine().config.sampleRate)
                   + " " + modeNames[static_cast<int> (proc.preparedMode())]
                   + (proc.configPending() ? " (applying)" : "")
+                  + (stemsShown.delivery.empty() ? "" : " | " + stemsShown.delivery)
                   + (m.nonFinite ? " | NON-FINITE INPUT MUTED (click to clear)" : "");
         r.nonFinite = m.nonFinite;
     }
     delivery.show (r);
+}
+
+void Strat3Editor::updateStems()
+{
+    const auto info = proc.stemsInfo();
+    const auto mode = proc.preparedMode();
+    const double fs = proc.getEngine().config.sampleRate;
+    stemsShown = stemsView (info, proc.stemsLayerStatus(), mode, fs);
+    for (auto& r : rows)
+    {
+        if (r->info().kind != RowKind::Stems)
+            continue;
+        const int lat = engine::rowLatencies (proc.getEngine())[engine::kRowStems];
+        const bool track = mode == engine::LatencyMode::Track;
+        r->setStats (track ? juce::String (stemsShown.row)
+                           : "LAT " + juce::String (formatLatency (lat, fs)) + "\n" + juce::String (stemsShown.row),
+                     stemsShown.warn);
+        r->setUnavailable (track);
+        if (auto* ed = r->stemsEditor())
+        {
+            ed->setView (stemsShown);
+            // The revision moves with every status change; the frames are copied only then.
+            if (! ed->hasOverview() || ed->overviewRevision() != info.revision)
+                ed->setOverview (proc.stemsOverview());
+            ed->setPlayhead (proc.playheadSample());
+        }
+    }
 }
 
 void Strat3Editor::tick (float dt)
@@ -356,6 +392,7 @@ void Strat3Editor::tick (float dt)
         r->refresh();
     }
 
+    updateStems();
     updateMeters (dt, frameCount++ % 2 == 0);   // bars at 30 Hz, numbers at 15 Hz (Phase 4)
 
     const double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;   // the processor's command clock
