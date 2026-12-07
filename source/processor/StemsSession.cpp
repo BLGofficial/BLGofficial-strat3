@@ -54,7 +54,17 @@ void publish (StemsSession& s, std::unique_ptr<dsp::MaskCache> cache)
     if (s.current != nullptr)
         s.retired.push_back (std::move (s.current));
     s.current = std::move (cache);
+    s.overview.clear();   // the worker builds the new one (setOverview)
     s.next.store (s.current.get(), std::memory_order_release);
+    bump (s);
+}
+
+/** Stores an overview built outside the lock, if `of` is still the cache in use. */
+void setOverview (StemsSession& s, const dsp::MaskCache* of, std::vector<dsp::StemPresence> o)
+{
+    if (of == nullptr || s.current.get() != of)
+        return;
+    s.overview = std::move (o);
     bump (s);
 }
 
@@ -267,7 +277,13 @@ void tick (StemsSession& s)
     if (toSave != nullptr)
     {
         // Outside the lock. toSave stays alive even if a restore() drops it meanwhile: only
-        // this thread frees caches (freeRetired), and it is busy here.
+        // this thread frees caches (freeRetired), and it is busy here. The preview first: it
+        // takes a fraction of the time the file does.
+        auto o = dsp::overview (*toSave);
+        {
+            const std::lock_guard g (s.lock);
+            setOverview (s, toSave, std::move (o));
+        }
         const bool saved = writeCacheFile (*toSave, saveTo);
         const std::lock_guard g (s.lock);
         if (! saved && s.id == savedId)
@@ -293,11 +309,15 @@ void tick (StemsSession& s)
     if (! loadId.empty())
     {
         auto loaded = readCacheFile (loadFrom);
+        auto o = loaded.has_value() ? dsp::overview (*loaded) : std::vector<dsp::StemPresence> {};
         const std::lock_guard g (s.lock);
         if (s.id == loadId && ! s.loadPending)   // not replaced by another restore or a pass
         {
             if (loaded.has_value())
+            {
                 publish (s, std::make_unique<dsp::MaskCache> (std::move (*loaded)));
+                s.overview = std::move (o);   // revision bumped below
+            }
             else
                 s.missing = true;
             bump (s);
@@ -332,6 +352,20 @@ StemsInfo info (const StemsSession& s)
     i.saveFailed = s.saveFailed;
     i.revision = s.revision;
     return i;
+}
+
+StemsOverview overview (const StemsSession& s)
+{
+    const std::lock_guard g (s.lock);
+    StemsOverview o;
+    o.revision = s.revision;
+    if (s.current != nullptr && ! s.overview.empty())
+    {
+        o.sampleRate = s.current->sampleRate;
+        o.startSample = s.current->startSample;
+        o.frames = s.overview;
+    }
+    return o;
 }
 
 std::string cacheId (const StemsSession& s)

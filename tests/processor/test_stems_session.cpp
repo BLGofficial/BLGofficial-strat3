@@ -9,6 +9,8 @@
 //   - a saved cache is loaded by id; a missing file is reported and its id kept
 //   - in the processor: Analyse while the host plays, then the stem gains apply on playback;
 //     refused in TRACK; the cache reference travels with the plugin state
+//   - module 22c: every cache in use comes with its overview (the mask preview strip), made on
+//     the worker; the processor reports where the host's playhead is
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -247,6 +249,39 @@ TEST_CASE ("stems session: a pass starts when the host plays and its result beco
     CHECK (sameCache (*saved, *cache));
 }
 
+TEST_CASE ("stems session: every cache in use comes with its overview", "[processor][stems][overview]")
+{
+    const TempDir tmp;
+    StemsSession s;
+    prepared (s, tmp.dir);
+    CHECK (processor::overview (s).frames.empty());
+
+    analyse (s, 2.0, samples (5.0));
+    const auto* cache = processor::cacheForAudio (s);
+    REQUIRE (cache != nullptr);
+    const auto o = processor::overview (s);
+    CHECK (o.revision == processor::info (s).revision);
+    CHECK (o.sampleRate == kFs);
+    CHECK (o.startSample == samples (5.0));
+    REQUIRE (o.frames.size() == static_cast<std::size_t> (cache->frames));
+    CHECK (o.frames == dsp::overview (*cache));
+    // The program is mostly a 55 Hz sine: the bass lane is lit in the middle of the stretch.
+    CHECK (o.frames[o.frames.size() / 2][dsp::kStemBass] > 128);
+
+    // Loaded from its file in another session: the same overview.
+    const auto id = processor::cacheId (s);
+    StemsSession other;
+    prepared (other, tmp.dir);
+    processor::restore (other, id);
+    CHECK (processor::overview (other).frames.empty());   // not read yet
+    processor::tick (other);
+    CHECK (processor::overview (other).frames == o.frames);
+
+    // A state without a cache: no overview.
+    processor::restore (other, "");
+    CHECK (processor::overview (other).frames.empty());
+}
+
 TEST_CASE ("stems session: a pass too short for one frame leaves things as they were", "[processor][stems]")
 {
     const TempDir tmp;
@@ -404,13 +439,14 @@ struct JuceScope
 
 struct TestPlayHead final : juce::AudioPlayHead
 {
-    bool playing = false;
+    bool playing = false, hasPosition = true;
     std::int64_t sample = 0;
     juce::Optional<PositionInfo> getPosition() const override
     {
         PositionInfo info;
         info.setIsPlaying (playing);
-        info.setTimeInSamples (sample);
+        if (hasPosition)
+            info.setTimeInSamples (sample);
         return info;
     }
 };
@@ -498,6 +534,46 @@ TEST_CASE ("processor stems: Analyse while the host plays, then the bass gain ap
     CHECK (change < -6.0);
     CHECK (tmp.files() == 1);
     p->setPlayHead (nullptr);
+}
+
+TEST_CASE ("processor stems: the playhead and the overview reach the editor", "[processor][stems][overview]")
+{
+    const JuceScope juce;
+    const TempDir tmp;
+    auto p = std::make_unique<Strat3Processor> (false);
+    p->setStemsDirectory (tmp.dir);
+    TestPlayHead head;
+    p->setPlayHead (&head);
+    p->prepareToPlay (kFs, kBlock);
+    CHECK (p->playheadSample() == -1);   // nothing played yet
+    CHECK (p->stemsOverview().frames.empty());
+
+    std::vector<float> l, r;
+    program (l, r, samples (2.0));
+    REQUIRE (p->startStemsAnalysis());
+    hostPlays (*p, head, l, r);
+    const auto o = p->stemsOverview();
+    CHECK (o.frames.size() == static_cast<std::size_t> (dsp::maskFramesFor (samples (2.0))));
+    CHECK (o.revision == p->stemsInfo().revision);
+
+    // The playhead is where the host's last block started, playing or not.
+    juce::MidiBuffer midi;
+    std::vector<float> zl (kBlock, 0.0f), zr = zl;
+    float* ch[] { zl.data(), zr.data() };
+    juce::AudioBuffer<float> buf (ch, 2, kBlock);
+    head.sample = 12345;
+    p->processBlock (buf, midi);
+    CHECK (p->playheadSample() == 12345);
+    head.playing = true;
+    head.sample = 96000;
+    p->processBlock (buf, midi);
+    CHECK (p->playheadSample() == 96000);
+    head.hasPosition = false;
+    p->processBlock (buf, midi);
+    CHECK (p->playheadSample() == -1);
+    p->setPlayHead (nullptr);
+    p->processBlock (buf, midi);
+    CHECK (p->playheadSample() == -1);
 }
 
 TEST_CASE ("processor stems: Analyse is refused in TRACK and before prepare", "[processor][stems]")

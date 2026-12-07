@@ -87,6 +87,9 @@ private:
     void select (int r);
     void toggleParam (const juce::String& id);
     void updateMeters (float dtSec, bool text);
+    /** STEMS (22c): the row's stats, its editor's status, overview and playhead, and the
+     *  text the delivery bar appends. */
+    void updateStems();
     void layoutPanel (const Layout&);
 
     class StackContent;
@@ -109,6 +112,7 @@ private:
     PeakHold tpHold {}, grHold {};
     bool inClip = false, outClip = false;
     int frameCount = 0;
+    StemsView stemsShown {};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Strat3Editor)
 };

@@ -6,10 +6,10 @@
 //   default order: EQ -> LOW -> [MB -> WIDTH -> SAT, one shared band split] -> LIMIT
 //
 // STEMS (module 22b) is always first and not part of the order. It runs in MIX and MASTER
-// only: its 1024-sample STFT is too much latency for TRACK. Until the impact map gets a STEMS
-// row (22c), its latency and effect are counted in the IN TRIM row. It is an STFT, so the
-// chain runs in three passes per block: IN TRIM per sample, STEMS on the block, the rest per
-// sample. The analysis pass captures the STEMS input (after IN TRIM).
+// only: its 1024-sample STFT is too much latency for TRACK. It has its own impact-map row
+// (kRowStems, 22c) between IN TRIM and the first layer. It is an STFT, so the chain runs in
+// three passes per block: IN TRIM per sample, STEMS on the block, the rest per sample. The
+// analysis pass captures the STEMS input (after IN TRIM).
 //
 // Order (Phase 5 rule): neighbouring band layers (MB, WIDTH, SAT) share one split, a band
 // domain; a broadband layer between them starts another. Each domain adds its split latency
@@ -74,7 +74,9 @@ enum DepthLayer { kEq, kLow, kMb, kWidth, kSat, kLimit, kDepthLayers };
 
 /** Impact-map rows (one per stage, trims included); tap r is a row's input, r + 1 its output.
  *  Rows are chain positions: the layer names below are the default order. Use rowOf(). */
-enum Row { kRowInTrim, kRowEq, kRowLow, kRowMb, kRowWidth, kRowSat, kRowLimit, kRowOutTrim, kRowCeiling, kRows };
+enum Row { kRowInTrim, kRowStems, kRowEq, kRowLow, kRowMb, kRowWidth, kRowSat, kRowLimit, kRowOutTrim, kRowCeiling, kRows };
+/** Row of the first depth layer in the chain; the layer in slot s is on row kRowFirstLayer + s. */
+inline constexpr int kRowFirstLayer = kRowStems + 1;
 
 inline constexpr float kTrimRampMs = 20.0f;          // Phase 5: trims smoothed over 20 ms
 inline constexpr float kMonitorRampMs = 10.0f;       // delta switching
@@ -202,7 +204,7 @@ struct Engine
     std::array<int, kDepthLayers> domainOf {};    // per chain slot: band domain, -1 broadband
     std::array<int, kDepthLayers> slotOf {};      // per layer: chain slot
     int domainCount = 1, mbDomain = 0;
-    std::array<int, kRows> rows {};               // per chain position: 0 IN TRIM (+ STEMS), 1 + slot, 7, 8
+    std::array<int, kRows> rows {};               // per chain position (Row): kRowFirstLayer + slot for layers
     int satOs = 1;
 
     // ---- analysis taps (consumers: the analysis thread)
@@ -401,8 +403,8 @@ inline const BlockMeters& blockMeters (const Engine& e) noexcept { return e.bloc
 inline LayerOrder layerOrder (const Engine& e) noexcept { return e.order; }
 /** Number of band splits the order needs (1 to 3). */
 inline int bandDomainCount (const Engine& e) noexcept { return e.domainCount; }
-/** Impact-map row of a layer: 1 + its chain slot. */
-inline int rowOf (const Engine& e, DepthLayer k) noexcept { return 1 + e.slotOf[static_cast<std::size_t> (k)]; }
+/** Impact-map row of a layer: kRowFirstLayer + its chain slot. */
+inline int rowOf (const Engine& e, DepthLayer k) noexcept { return kRowFirstLayer + e.slotOf[static_cast<std::size_t> (k)]; }
 inline const dsp::BandDomain& bandDomain (const Engine& e, int d) noexcept
 {
     return e.domains[static_cast<std::size_t> (std::clamp (d, 0, e.domainCount - 1))];
@@ -513,7 +515,7 @@ inline void prepare (Engine& e, const EngineConfig& cfg, const EngineParams& p)
     // ---- rows: what each chain position adds; a split counts at the head of its run
     e.rows = {};
     const int stemsLatency = stemsInChain (e.config.mode) ? dsp::latencySamples (e.stems) : 0;
-    e.rows[kRowInTrim] = stemsLatency;
+    e.rows[kRowStems] = stemsLatency;   // IN TRIM is a gain: 0
     for (std::size_t s = 0; s < kDepthLayers; ++s)
     {
         int lat = 0;
@@ -527,7 +529,7 @@ inline void prepare (Engine& e, const EngineConfig& cfg, const EngineParams& p)
         const int d = e.domainOf[s];
         if (d >= 0 && (s == 0 || e.domainOf[s - 1] != d))
             lat += splitLatency;
-        e.rows[1 + s] = lat;
+        e.rows[static_cast<std::size_t> (kRowFirstLayer) + s] = lat;
     }
     e.rows[kRowCeiling] = dsp::latencySamples (e.ceiling);
     const int total = latencySamples (e);
@@ -535,9 +537,9 @@ inline void prepare (Engine& e, const EngineConfig& cfg, const EngineParams& p)
     // The sidechain must meet the main bands at MB's input: everything up to and including
     // MB's row (MB itself adds nothing; its row holds the split when MB heads the run), and
     // STEMS ahead of all of it.
-    int sidechainDelay = e.rows[kRowInTrim];
+    int sidechainDelay = e.rows[kRowInTrim] + e.rows[kRowStems];
     for (int s = 0; s <= e.slotOf[kMb]; ++s)
-        sidechainDelay += e.rows[static_cast<std::size_t> (1 + s)];
+        sidechainDelay += e.rows[static_cast<std::size_t> (kRowFirstLayer + s)];
     e.sidechainPoints = dsp::activeCrossovers (e.domains[static_cast<std::size_t> (e.mbDomain)]);
     dsp::prepare (e.sidechain, e.sidechainPoints, fs, sidechainDelay);
     dsp::setDelay (e.sidechain, sidechainDelay);
@@ -560,7 +562,7 @@ inline void prepare (Engine& e, const EngineConfig& cfg, const EngineParams& p)
     dsp::prepare (e.stemsBlend, fs, 0);
     int sixLayers = 0;
     for (std::size_t s = 0; s < kDepthLayers; ++s)
-        sixLayers += e.rows[1 + s];
+        sixLayers += e.rows[static_cast<std::size_t> (kRowFirstLayer) + s];
     for (std::size_t ch = 0; ch < 2; ++ch)
     {
         dsp::prepare (e.stemsDry[ch], static_cast<std::size_t> (stemsLatency));
@@ -573,7 +575,7 @@ inline void prepare (Engine& e, const EngineConfig& cfg, const EngineParams& p)
     {
         int toMonitor = 0;
         for (int s = e.slotOf[k] + 1; s < kDepthLayers; ++s)
-            toMonitor += e.rows[static_cast<std::size_t> (1 + s)];
+            toMonitor += e.rows[static_cast<std::size_t> (kRowFirstLayer + s)];
         for (auto& d : e.deltaDelay[k])
         {
             dsp::prepare (d, static_cast<std::size_t> (std::max (1, total)));
@@ -703,6 +705,7 @@ inline void processPiece (Engine& e, float* l, float* r, int numSamples,
             e.inGain = dbToGain (step (e.inTrim));
         l[i] *= e.inGain;
         r[i] *= e.inGain;
+        analysis::write (e.capture, kRowInTrim + 1, i, l[i], r[i]);
     }
 
     // ---- pass 2, the block: STEMS is an STFT. l / r keep its input (the dry path).
@@ -732,7 +735,7 @@ inline void processPiece (Engine& e, float* l, float* r, int numSamples,
             stemsDiff[0] = x[0] - dry[0];
             stemsDiff[1] = x[1] - dry[1];
         }
-        tap (1, x[0], x[1]);   // IN TRIM row: IN TRIM and STEMS until STEMS gets its own row
+        tap (kRowStems + 1, x[0], x[1]);   // TRACK: STEMS passes x through, its row reads 0 dB
 
         std::array<std::array<float, 2>, kDepthLayers> diff {};
         auto diff2 = [&] (DepthLayer k, const float* out, const float* dry)
@@ -826,7 +829,7 @@ inline void processPiece (Engine& e, float* l, float* r, int numSamples,
                 diff[static_cast<std::size_t> (k)] = { y[0] - dl, y[1] - dr };
                 bands = unpack (out8);
             }
-            tap (static_cast<int> (s) + 2, y[0], y[1]);
+            tap (kRowFirstLayer + static_cast<int> (s) + 1, y[0], y[1]);
         }
 
         // ---- monitor: normal, one layer's delta, or the sum of all of them
@@ -847,7 +850,7 @@ inline void processPiece (Engine& e, float* l, float* r, int numSamples,
             e.outGain = dbToGain (step (e.outTrim));
         m[0] *= e.outGain;
         m[1] *= e.outGain;
-        tap (8, m[0], m[1]);
+        tap (kRowOutTrim + 1, m[0], m[1]);
 
         // ---- CEILING (always runs, so switching it on never starts from stale state)
         float c[2] { m[0], m[1] };
@@ -858,7 +861,7 @@ inline void processPiece (Engine& e, float* l, float* r, int numSamples,
             const float bypass = dsp::process (e.ceilingBypass[ch], m[ch]);
             c[ch] = k == 1.0f ? c[ch] : bypass + k * (c[ch] - bypass);
         }
-        tap (9, c[0], c[1]);
+        tap (kRowCeiling + 1, c[0], c[1]);
         analysis::push (e.loudOut, c[0], c[1]);
 
         // ---- delivery meters (what is printed: after CEILING, before the monitor-only gain match)

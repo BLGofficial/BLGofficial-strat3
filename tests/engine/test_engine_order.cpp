@@ -177,7 +177,7 @@ TEST_CASE ("order: rows follow the chain and sum to the reported latency", "[eng
             const auto rows = rowLatencies (*e);
             CHECK (sum (rows) == latencySamples (*e));
             for (int i = 0; i < kDepthLayers; ++i)
-                CHECK (rowOf (*e, order[static_cast<std::size_t> (i)]) == 1 + i);
+                CHECK (rowOf (*e, order[static_cast<std::size_t> (i)]) == kRowFirstLayer + i);
             // The EQ row carries the FIR EQ latency wherever EQ sits.
             auto d = make (mode, neutral(), kDefaultOrder);
             CHECK (rows[static_cast<std::size_t> (rowOf (*e, kEq))] == rowLatencies (*d)[kRowEq]);

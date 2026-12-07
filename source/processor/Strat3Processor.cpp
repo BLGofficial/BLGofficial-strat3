@@ -296,6 +296,7 @@ void Strat3Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
                 transport.sample = *at;
             }
         }
+    playhead.store (transport.hasPosition ? transport.sample : -1, std::memory_order_relaxed);
 
     // Hosts may exceed the prepared block size; the engine and scratchR are sized for it.
     const int maxBlock = config.maxBlock;
@@ -659,6 +660,8 @@ bool Strat3Processor::startStemsAnalysis()
 void Strat3Processor::cancelStemsAnalysis() { processor::cancel (stems); }
 
 StemsInfo Strat3Processor::stemsInfo() const { return processor::info (stems); }
+
+StemsOverview Strat3Processor::stemsOverview() const { return processor::overview (stems); }
 
 dsp::StemsStatus Strat3Processor::stemsLayerStatus() const noexcept
 {

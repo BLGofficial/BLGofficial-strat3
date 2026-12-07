@@ -124,6 +124,17 @@ LayerRow::LayerRow (juce::AudioProcessorValueTreeState& s, RowInfo info)
             valueHandle->format = [] (float v) { return juce::String (formatDb (v, 1, false)); };
             onParam = &param ("ceiling.on");
             break;
+        case RowKind::Stems:
+            // Not reorderable, always at the head; its handle, ON and delta are a layer's.
+            panelPrefix = "stems";
+            handleId = "stems.depth";
+            valueHandle = std::make_unique<ValueHandle> (param (handleId), 1.0f, kDepthFine);
+            onParam = &param ("stems.on");
+            delta = std::make_unique<juce::ToggleButton> (deltaGlyph());
+            delta->setTitle ("Stems delta");
+            deltaAttach = std::make_unique<juce::ButtonParameterAttachment> (param ("stems.delta"), *delta);
+            addAndMakeVisible (*delta);
+            break;
         case RowKind::Layer:
         {
             panelPrefix = paramPrefix (rowInfo.layer);
@@ -157,6 +168,7 @@ juce::String LayerRow::name() const
         case RowKind::InTrim: return "IN TRIM";
         case RowKind::OutTrim: return "OUT TRIM";
         case RowKind::Ceiling: return "CEILING";
+        case RowKind::Stems: return "STEMS";
         case RowKind::Layer: break;
     }
     return layerLabel (rowInfo.layer);
@@ -172,7 +184,13 @@ void LayerRow::setExpanded (bool shouldExpand)
         eqEd->setSpectrum (levels);
         addAndMakeVisible (*eqEd);
     }
-    else if (shouldExpand && panel == nullptr && eqEd == nullptr && expandable())
+    else if (shouldExpand && stemsEd == nullptr && rowInfo.kind == RowKind::Stems)
+    {
+        stemsEd = std::make_unique<StemsEditor> (state);
+        stemsEd->refresh (active());
+        addAndMakeVisible (*stemsEd);
+    }
+    else if (shouldExpand && panel == nullptr && eqEd == nullptr && stemsEd == nullptr && expandable())
     {
         juce::StringArray exclude { handleId };
         if (onParam != nullptr)
@@ -185,6 +203,7 @@ void LayerRow::setExpanded (bool shouldExpand)
     {
         panel.reset();
         eqEd.reset();
+        stemsEd.reset();
     }
     resized();
 }
@@ -216,13 +235,23 @@ void LayerRow::setImpact (const std::array<float, analysis::kImpactBands>& gainD
     repaint (parts.strip.x, parts.strip.y, parts.strip.w, parts.strip.h);
 }
 
-void LayerRow::setStats (const juce::String& text)
+void LayerRow::setStats (const juce::String& text, bool warn)
 {
-    if (stats != text)
+    if (stats != text || statsWarn != warn)
     {
         stats = text;
+        statsWarn = warn;
         const auto parts = rowParts ({ 0, 0, getWidth(), getHeight() });
         repaint (parts.stats.x, parts.stats.y, parts.stats.w, parts.stats.h);
+    }
+}
+
+void LayerRow::setUnavailable (bool u)
+{
+    if (unavailable != u)
+    {
+        unavailable = u;
+        repaint (0, 0, kLabelW, kRowH);
     }
 }
 
@@ -235,6 +264,7 @@ void LayerRow::refresh()
         case RowKind::InTrim: title = "Input trim, " + juce::String (formatDb (v, 1, true)) + " dB"; break;
         case RowKind::OutTrim: title = "Output trim, " + juce::String (formatDb (v, 1, true)) + " dB"; break;
         case RowKind::Ceiling: title = "Ceiling, " + juce::String (formatDb (v, 1, false)) + " dBTP" + (active() ? "" : ", off"); break;
+        case RowKind::Stems: title = accessibleStemsRowLabel (v, active()); break;
         case RowKind::Layer: title = accessibleLayerLabel (rowInfo.slot, rowInfo.layer, v, active()); break;
     }
     if (valueHandle->getTitle() != title)
@@ -243,6 +273,8 @@ void LayerRow::refresh()
     repaint (0, 0, kMarkerW, kRowH);
     if (eqEd != nullptr)
         eqEd->refresh();   // host automation and undo move the nodes too
+    if (stemsEd != nullptr)
+        stemsEd->refresh (active());
 }
 
 void LayerRow::paint (juce::Graphics& g)
@@ -264,7 +296,9 @@ void LayerRow::paint (juce::Graphics& g)
         g.drawRect (0, 0, kMarkerW, kRowH, 1);
     }
 
-    g.setColour (rowInfo.kind == RowKind::Layer || rowInfo.kind == RowKind::Ceiling ? theme::kText : theme::kSecondary);
+    const bool primary = rowInfo.kind == RowKind::Layer || rowInfo.kind == RowKind::Ceiling
+                      || (rowInfo.kind == RowKind::Stems && ! unavailable);
+    g.setColour (primary ? theme::kText : theme::kSecondary);
     g.setFont (theme::label (12.0f, true));
     g.drawText (name(), kMarkerW + 8, 4, parts.label.w - kMarkerW - 8 - 2 * (kButtonW + 4), kButtonH, juce::Justification::centredLeft, true);
 
@@ -291,9 +325,10 @@ void LayerRow::paint (juce::Graphics& g)
             g.drawRect (r, 1.0f);
     }
 
-    g.setColour (theme::kSecondary);
+    // Two lines at most (STEMS: latency, then its status); squeezed rather than cut.
+    g.setColour (statsWarn ? theme::kSignal : theme::kSecondary);
     g.setFont (theme::mono (11.0f));
-    g.drawText (stats, parts.stats.x, parts.stats.y, parts.stats.w - 8, parts.stats.h, juce::Justification::centredRight, false);
+    g.drawFittedText (stats, parts.stats.x, parts.stats.y, parts.stats.w - 8, parts.stats.h, juce::Justification::centredRight, 2, 0.75f);
 
     g.setColour (theme::kRule);
     g.fillRect (0, kRowH - 1, getWidth(), 1);
@@ -314,13 +349,15 @@ void LayerRow::resized()
         panel->setBounds (parts.editor.x, parts.editor.y, parts.editor.w, parts.editor.h);
     if (eqEd != nullptr)
         eqEd->setBounds (parts.editor.x, parts.editor.y, parts.editor.w, parts.editor.h);
+    if (stemsEd != nullptr)
+        stemsEd->setBounds (parts.editor.x, parts.editor.y, parts.editor.w, parts.editor.h);
 }
 
 void LayerRow::mouseDown (const juce::MouseEvent& e)
 {
     if (onSelect)
         onSelect();
-    // Reorder grab: the name line of a layer row (trims and ceiling never move).
+    // Reorder grab: the name line of a layer row (trims, STEMS and ceiling never move).
     reordering = rowInfo.kind == RowKind::Layer && e.y < 26 && e.x < kLabelW;
 }
 

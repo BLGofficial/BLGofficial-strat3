@@ -767,9 +767,9 @@ TEST_CASE ("engine: impact taps carry every row boundary; loudness taps see inpu
     {
         if (++frames > n / 2)
         {
-            m0.push_back (frame[0]);
-            m1.push_back (frame[2]);
-            m2.push_back (frame[4]);
+            m0.push_back (frame[2 * kRowInTrim]);
+            m1.push_back (frame[2 * (kRowInTrim + 1)]);
+            m2.push_back (frame[2 * (kRowEq + 1)]);   // EQ's output (default order)
         }
     }
     CHECK (frames == n);

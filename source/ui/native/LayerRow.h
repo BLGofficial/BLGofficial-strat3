@@ -12,6 +12,7 @@
 #include "analysis/ImpactAnalyser.h"
 #include "ui/model/UiModel.h"
 #include "ui/native/EqEditor.h"
+#include "ui/native/StemsEditor.h"
 #include "ui/native/ValueHandle.h"
 
 namespace strat3::ui {
@@ -46,7 +47,11 @@ public:
     void setExpanded (bool);
     int panelControlCount() const noexcept
     {
-        return panel != nullptr ? panel->controlCount() : (eqEd != nullptr ? eqEd->controlCount() : 0);
+        if (panel != nullptr)
+            return panel->controlCount();
+        if (eqEd != nullptr)
+            return eqEd->controlCount();
+        return stemsEd != nullptr ? stemsEd->controlCount() : 0;
     }
     /** The EQ row's spectrum editor while expanded (module 20), else nullptr. */
     EqEditor* eqEditor() noexcept { return eqEd.get(); }
@@ -56,7 +61,13 @@ public:
     /** Impact row of the latest frame (gain / width per band, dB). */
     void setImpact (const std::array<float, analysis::kImpactBands>& gainDb, const std::array<float, analysis::kImpactBands>& widthDb);
     const std::array<float, analysis::kImpactBands>& impact() const noexcept { return cells; }
-    void setStats (const juce::String&);
+    /** Stats column text; a "\n" splits it into two lines. `warn` draws it in the signal colour. */
+    void setStats (const juce::String&, bool warn = false);
+    const juce::String& statsText() const noexcept { return stats; }
+    /** The STEMS row's editor while expanded (module 22c), else nullptr. */
+    StemsEditor* stemsEditor() noexcept { return stemsEd.get(); }
+    /** The STEMS row in TRACK: STEMS does not run, so the name is drawn as secondary text. */
+    void setUnavailable (bool);
     /** Message thread, from the editor's tick: accessible title, active marker. */
     void refresh();
 
@@ -84,10 +95,11 @@ private:
     std::unique_ptr<juce::ButtonParameterAttachment> onAttach, deltaAttach;
     std::unique_ptr<LayerPanel> panel;
     std::unique_ptr<EqEditor> eqEd;   // replaces `panel` on the EQ row (module 20)
+    std::unique_ptr<StemsEditor> stemsEd;   // and on the STEMS row (module 22c)
     std::array<float, analysis::kImpactBands> levels {};
     std::array<float, analysis::kImpactBands> cells {};
     juce::String stats;
-    bool selected = false, reordering = false;
+    bool selected = false, reordering = false, statsWarn = false, unavailable = false;
 };
 
 } // namespace strat3::ui

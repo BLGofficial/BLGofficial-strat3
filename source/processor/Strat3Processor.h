@@ -178,6 +178,11 @@ public:
     /** Message thread. Drops a pass in progress; the cache in use stays. */
     void cancelStemsAnalysis();
     StemsInfo stemsInfo() const;
+    /** Any thread but audio. The mask preview of the cache in use (see processor::overview). */
+    StemsOverview stemsOverview() const;
+    /** Any thread. Where the host's last processed block started on its timeline, playing or
+     *  not; -1 before the first block or when the host gives no position. */
+    std::int64_t playheadSample() const noexcept { return playhead.load (std::memory_order_relaxed); }
     /** What STEMS did with its cache in the last block (the audio thread's view). */
     dsp::StemsStatus stemsLayerStatus() const noexcept;
     /** The STEMS worker's step (its thread runs it; tests with the threads off call it). */
@@ -242,6 +247,7 @@ private:
 
     StemsSession stems {};
     std::atomic<int> stemsLayerState { static_cast<int> (dsp::StemsStatus::NoCache) };
+    std::atomic<std::int64_t> playhead { -1 };
     struct StemsThread;
 
     const bool runAnalysisThread;
